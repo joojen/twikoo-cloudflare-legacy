@@ -16,9 +16,10 @@ Twikoo 评论系统的 Cloudflare Workers 部署（基于官方 [twikoojs/twikoo
 1. 打开 Cloudflare 控制台 → **My Profile → API Tokens**，创建一个自定义 Token，权限至少包含：
    - `Workers Scripts` → `Edit`
    - `D1` → `Edit`
-   - `Account Settings` → `Read`（用于读取 Account ID，可选）
-2. 在 **Workers & Pages → D1** 创建数据库，名称填 `twikoo`，复制它的 **Database ID**。
-3. 记下 **Account ID**（Console 右侧栏或 URL 中可见）。
+   - `Account Settings` → `Read`（可选）
+2. 记下 **Account ID**（Console 右侧栏或 URL 中可见）。
+
+D1 数据库 `twikoo` 由 GitHub Actions 首次运行时自动创建，无需手动操作。
 
 ### 2. GitHub 侧
 
@@ -28,7 +29,6 @@ Twikoo 评论系统的 Cloudflare Workers 部署（基于官方 [twikoojs/twikoo
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | 上一步创建的 API Token |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
-| `D1_DATABASE_ID` | D1 数据库 `twikoo` 的 Database ID |
 
 ### 3. 触发部署
 
