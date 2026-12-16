@@ -1,0 +1,167 @@
+name: Upstream Check
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # daily 03:17 UTC
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch upstream versions
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          ADAPTER_JSON=$(curl -fsSL --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/twikoojs/twikoo-cloudflare/commits?per_page=1")
+          ADAPTER_SHA=$(printf '%s' "$ADAPTER_JSON" | jq -r '.[0].sha')
+          ADAPTER_DATE=$(printf '%s' "$ADAPTER_JSON" | jq -r '.[0].commit.committer.date')
+          ADAPTER_MSG=$(printf '%s' "$ADAPTER_JSON" | jq -r '.[0].commit.message' | head -n 1)
+
+          RELEASE_JSON=$(curl -fsSL --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/twikoojs/twikoo/releases/latest")
+          RELEASE_TAG=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')
+          RELEASE_DATE=$(printf '%s' "$RELEASE_JSON" | jq -r '.published_at')
+
+          NPM_FUNC=$(curl -fsSL --retry 3 "https://registry.npmjs.org/twikoo-func/latest" | jq -r '.version')
+          LOCAL_FUNC=$(jq -r '.packages["node_modules/twikoo-func"].version // "unknown"' package-lock.json)
+          CHECKED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          {
+            echo "adapter_sha=$ADAPTER_SHA"
+            echo "adapter_date=$ADAPTER_DATE"
+            echo "adapter_msg=$ADAPTER_MSG"
+            echo "release_tag=$RELEASE_TAG"
+            echo "release_date=$RELEASE_DATE"
+            echo "npm_func=$NPM_FUNC"
+            echo "local_func=$LOCAL_FUNC"
+            echo "checked_at=$CHECKED_AT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Compare with saved state
+        id: compare
+        env:
+          ADAPTER_SHA: ${{ steps.upstream.outputs.adapter_sha }}
+          RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}
+          NPM_FUNC: ${{ steps.upstream.outputs.npm_func }}
+          ADAPTER_DATE: ${{ steps.upstream.outputs.adapter_date }}
+          RELEASE_DATE: ${{ steps.upstream.outputs.release_date }}
+          LOCAL_FUNC: ${{ steps.upstream.outputs.local_func }}
+          CHECKED_AT: ${{ steps.upstream.outputs.checked_at }}
+        run: |
+          set -euo pipefail
+
+          CHANGED=true
+          if [ -f .github/upstream-state.json ]; then
+            PREV=$(cat .github/upstream-state.json)
+            P_SHA=$(printf '%s' "$PREV" | jq -r '.adapter_sha // empty')
+            P_REL=$(printf '%s' "$PREV" | jq -r '.release_tag // empty')
+            P_NPM=$(printf '%s' "$PREV" | jq -r '.npm_func // empty')
+            if [ "$P_SHA" = "$ADAPTER_SHA" ] && [ "$P_REL" = "$RELEASE_TAG" ] && [ "$P_NPM" = "$NPM_FUNC" ]; then
+              CHANGED=false
+            fi
+          fi
+
+          jq -n \
+            --arg adapter_sha "$ADAPTER_SHA" \
+            --arg adapter_date "$ADAPTER_DATE" \
+            --arg release_tag "$RELEASE_TAG" \
+            --arg release_date "$RELEASE_DATE" \
+            --arg npm_func "$NPM_FUNC" \
+            --arg local_func "$LOCAL_FUNC" \
+            --arg checked_at "$CHECKED_AT" \
+            '{adapter_sha:$adapter_sha, adapter_date:$adapter_date, release_tag:$release_tag, release_date:$release_date, npm_func:$npm_func, local_func:$local_func, checked_at:$checked_at}' \
+            > .github/upstream-state.json
+
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "Upstream changed: $CHANGED"
+
+      - name: Create or update reminder issue
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADAPTER_SHA: ${{ steps.upstream.outputs.adapter_sha }}
+          ADAPTER_MSG: ${{ steps.upstream.outputs.adapter_msg }}
+          ADAPTER_DATE: ${{ steps.upstream.outputs.adapter_date }}
+          RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}
+          RELEASE_DATE: ${{ steps.upstream.outputs.release_date }}
+          NPM_FUNC: ${{ steps.upstream.outputs.npm_func }}
+          LOCAL_FUNC: ${{ steps.upstream.outputs.local_func }}
+          CHECKED_AT: ${{ steps.upstream.outputs.checked_at }}
+        run: |
+          set -euo pipefail
+
+          ISSUE_TITLE="[Upstream] Twikoo 上游有更新，请评估同步"
+
+          gh label create upstream --color "d876e3" \
+            --description "上游项目更新提醒" 2>/dev/null || true
+
+          if [ "$LOCAL_FUNC" != "$NPM_FUNC" ]; then
+            FUNC_STATUS="⚠️ 版本落后"
+          else
+            FUNC_STATUS="✅ 已同步"
+          fi
+
+          BODY_FILE=$(mktemp)
+          cat > "$BODY_FILE" <<EOF
+          ## ⚠️ 上游有更新，请评估是否需要同步本仓库
+
+          检测到 Twikoo 上游发生变化，请人工判断并把需要的改动同步到 \`joojen/twikoo-cloudflare\`。
+
+          | 检查项 | 上游最新 | 本仓库 | 备注 |
+          | --- | --- | --- | --- |
+          | 官方适配器 commit | \`$ADAPTER_SHA\` | — | $ADAPTER_MSG |
+          | 适配器 commit 时间 | $ADAPTER_DATE | — | — |
+          | Twikoo Release | \`$RELEASE_TAG\` | — | 发布于 $RELEASE_DATE |
+          | npm \`twikoo-func\` | \`$NPM_FUNC\` | \`$LOCAL_FUNC\` | $FUNC_STATUS |
+
+          ### 参考链接
+          - 官方适配器提交：https://github.com/twikoojs/twikoo-cloudflare/commits/main
+          - Twikoo Releases：https://github.com/twikoojs/twikoo/releases
+          - npm twikoo-func：https://www.npmjs.com/package/twikoo-func
+
+          ### 建议操作
+          1. 查看上游改动，判断是否需要同步到 \`src/index.js\` 或 \`schema.sql\`。
+          2. 若升级到 \`twikoo-func\` 2.x，注意新版可能改用 \`@twikoojs/cloudflare\` 结构，需先验证兼容性。
+          3. 确认无误后更新依赖并推送 \`main\`，GitHub Actions 会自动部署。
+          4. 同步完成后关闭本 Issue；下次上游变化会自动新建或更新。
+
+          /cc @joojen
+
+          > 本 Issue 由 \`.github/workflows/upstream-check.yml\` 自动创建或更新；检查时间：$CHECKED_AT
+          EOF
+
+          EXISTING=$(gh issue list --state open --label upstream --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" --title "$ISSUE_TITLE" --body-file "$BODY_FILE"
+            gh issue comment "$EXISTING" --body "🔔 检测到上游再次更新（$CHECKED_AT），Issue 内容已刷新，请重新评估。 @joojen"
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file "$BODY_FILE" --label upstream
+          fi
+
+      - name: Commit state
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/upstream-state.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update upstream state [skip ci]"
+            git push
+          fi
